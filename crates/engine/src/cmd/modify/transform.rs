@@ -129,6 +129,7 @@ pub(super) fn copy_translated(s: &mut Session, hs: &[Handle], delta: Vec2, count
         }
         let matrix = Mat3::translate(offset);
         refuse_ole_frames(s, hs, &matrix, true)?;
+        let mut copies = Vec::new();
         for h in hs {
             let Some(entity) = source.entity(*h).map(|e| (**e).clone()) else { continue };
             let Some(space) = source.space_of(*h) else { continue };
@@ -161,7 +162,10 @@ pub(super) fn copy_translated(s: &mut Session, hs: &[Handle], delta: Vec2, count
                 alignment_store::load(&staged, new_handle)?;
             }
             out.push(new_handle);
+            copies.push((*h, new_handle));
         }
+        // As for any other copy (upstream #2152): a whole group copied makes a new unnamed group.
+        crate::cmd::groups::replicate_groups_for_copies(&mut staged, &copies);
     }
     if !out.is_empty() {
         *s.doc_mut()? = staged;
