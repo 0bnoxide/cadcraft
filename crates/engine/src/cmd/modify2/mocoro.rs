@@ -106,10 +106,9 @@ pub(super) fn run_mocoro(s: &mut Session, p: &Value) -> Result<Value> {
     if list.len() > MAX_OPS {
         return Err(bad("mocoro", format!("at most {MAX_OPS} `ops`")));
     }
-    // Every option is checked before the drawing changes.
+    // Parse every option before changing the drawing.
     let ops = list.iter().enumerate().map(|(i, v)| parse_op(i, v)).collect::<Result<Vec<_>>>()?;
-    // An OLE frame only translates or scales uniformly: a rotate step (or any step) that would refuse it must do so before an
-    // earlier move or copy changes the drawing (a refused command is not rolled back).
+    // An OLE frame only translates or scales uniformly. Keep that refusal in preflight.
     for op in &ops {
         match *op {
             Op::Rotate(a) => refuse_ole_frames(s, &objs, &Mat3::rotate_about(base, a), false)?,
@@ -123,9 +122,17 @@ pub(super) fn run_mocoro(s: &mut Session, p: &Value) -> Result<Value> {
     if live > 0 {
         crate::cmd::array::check_size(s, ops.iter().filter(|o| matches!(o, Op::Copy(_))).count() as u64, live)?;
     }
+    // Alignment transforms can fail after earlier options have changed the drawing.
+    let before = s.state()?.doc.clone();
     let mut copies = Vec::new();
     for op in ops {
-        copies.extend(apply(s, &objs, &mut base, op)?);
+        match apply(s, &objs, &mut base, op) {
+            Ok(handles) => copies.extend(handles),
+            Err(e) => {
+                s.state_mut()?.doc = before;
+                return Err(e);
+            }
+        }
     }
     Ok(json!({ "handles": copies.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
 }

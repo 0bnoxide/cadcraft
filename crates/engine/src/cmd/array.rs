@@ -270,7 +270,7 @@ fn max_count(s: &Session, others: u64, objs: usize) -> u64 {
 }
 
 fn copy_all(s: &mut Session, hs: &[Handle], mats: impl Iterator<Item = Mat3>) -> Result<usize> {
-    Ok(copy_matrices(s, hs, mats)?.len())
+    Ok(copy_matrices(s, hs, mats.collect())?.len())
 }
 
 /// The objects transformed by each matrix, for the preview.

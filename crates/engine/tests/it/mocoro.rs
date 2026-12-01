@@ -212,6 +212,25 @@ fn json_form_is_checked_before_the_drawing_changes() {
 }
 
 #[test]
+fn json_form_restores_the_drawing_if_a_later_alignment_scale_fails() {
+    let mut s = Session::new();
+    let source = s.execute("alignmentcreate", &json!({"name":"Route","elements":[{"start":[0,0],"direction":0,"length":10,"type":"line"}]})).unwrap();
+    let h = source["handle"].as_str().unwrap();
+    s.execute("profilecreate", &json!({"alignment":h,"pvis":[{"station":0,"elevation":0},{"station":10,"elevation":0}]})).unwrap();
+    let report = s.execute("alignmentreport", &json!({"alignment":h})).unwrap();
+    let drawing = s.doc().unwrap();
+    let before = (drawing.model.len(), drawing.foreign.objects.len(), drawing.foreign.entities.len(), drawing.handseed);
+    let undo = undo_len(&s);
+
+    let err = s.execute("mocoro", &json!({"handles":[h],"base":[0,0],"ops":[{"move":[5,0]},{"copy":[15,0]},{"scale":2}]})).unwrap_err();
+    assert!(err.to_string().contains("design profile"), "{err}");
+    let drawing = s.doc().unwrap();
+    assert_eq!((drawing.model.len(), drawing.foreign.objects.len(), drawing.foreign.entities.len(), drawing.handseed), before);
+    assert_eq!(undo_len(&s), undo);
+    assert_eq!(s.execute("alignmentreport", &json!({"alignment":h})).unwrap(), report);
+}
+
+#[test]
 fn undo_after_base_undoes_only_the_new_base_point() {
     let mut s = Session::new();
     let l = line(&mut s, [0.0, 0.0], [10.0, 0.0]);

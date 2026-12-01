@@ -159,7 +159,11 @@ pub(super) fn copy_translated(s: &mut Session, hs: &[Handle], delta: Vec2, count
     copy_transformed(s, hs, matrices, None)
 }
 
-pub(crate) fn copy_matrices(s: &mut Session, hs: &[Handle], matrices: impl IntoIterator<Item = Mat3>) -> Result<Vec<Handle>> {
+pub(crate) fn copy_matrices(s: &mut Session, hs: &[Handle], matrices: Vec<Mat3>) -> Result<Vec<Handle>> {
+    // Refuse a late OLE rotation before cloning any frame payloads.
+    if matrices.iter().any(|m| !cadcraft_doc::ole_frame_accepts(m)) && holds_ole_frame(s, hs, true)? {
+        return Err(ole_refusal());
+    }
     copy_transformed(s, hs, matrices.into_iter().map(Ok), None)
 }
 
