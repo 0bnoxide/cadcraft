@@ -237,6 +237,20 @@ fn arraypath_refuses_before_adding_any_copy() {
     assert_eq!(corners(&s), before);
 }
 
+#[test]
+fn arraypath_preflights_a_late_ole_turn_before_copying() {
+    let (mut s, frame) = session();
+    let route =
+        s.execute("alignmentcreate", &json!({"name":"Route","elements":[{"start":[999999985,0],"direction":0,"length":10,"type":"line"}]})).unwrap();
+    let alignment = route["handle"].as_str().unwrap();
+    let path = s.execute("pline", &json!({"points":[[0,0],[30,0],[30,30]]})).unwrap();
+    let path = path["handle"].as_str().or_else(|| path["handles"][0].as_str()).unwrap();
+    // The first straight step would exceed the alignment's coordinate limit if staging started.
+    let params = json!({"handles":[alignment,frame],"path":path,"count":7,"align":true});
+    let error = s.execute("arraypath", &params).expect_err("the final turn should be refused in preflight");
+    assert!(error.to_string().contains("OLE object"), "{error}");
+}
+
 /// A refused command leaves the drawing and its undo history alone: UNDO afterwards takes back the
 /// earlier MOVE, not a phantom step (review on #2587).
 #[test]
