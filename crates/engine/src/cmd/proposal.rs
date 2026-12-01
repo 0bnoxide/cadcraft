@@ -607,6 +607,8 @@ mod native {
                     style: "Standard".into(),
                     halign: Default::default(),
                     valign: Default::default(),
+                    backwards: false,
+                    upside_down: false,
                 }),
             )
             .map_err(|e| e.to_string())?;
@@ -1607,6 +1609,8 @@ mod tests {
                     style: "Standard".into(),
                     halign: Default::default(),
                     valign: Default::default(),
+                    backwards: false,
+                    upside_down: false,
                     align_pt: None,
                 },
                 invisible: false,

@@ -40,6 +40,7 @@ pub(crate) fn text(contents: String, at: Pt, height: f64) -> MText {
         line_spacing: 1.0,
         line_spacing_exact: false,
         columns: None,
+        background: None,
     }
 }
 
