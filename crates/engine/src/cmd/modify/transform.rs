@@ -40,7 +40,7 @@ pub(crate) fn refuse_ole_frames(s: &Session, hs: &[Handle], m: &Mat3, copy: bool
 }
 
 /// The refusal for a transform an OLE2FRAME cannot take.
-pub(crate) fn ole_refusal() -> crate::EngineError {
+fn ole_refusal() -> crate::EngineError {
     crate::EngineError::Other(
         "An OLE object can only be moved, copied or scaled uniformly; other transforms (rotation, mirroring, non-uniform scale, alignment) are not supported.".into(),
     )
@@ -48,7 +48,7 @@ pub(crate) fn ole_refusal() -> crate::EngineError {
 
 /// Whether `hs` holds an OLE2FRAME a transform would touch. An in-place edit (`copy` false) skips
 /// an object on a locked layer (see edit_entities), so such a frame cannot be refused.
-pub(crate) fn holds_ole_frame(s: &Session, hs: &[Handle], copy: bool) -> Result<bool> {
+fn holds_ole_frame(s: &Session, hs: &[Handle], copy: bool) -> Result<bool> {
     let d = s.doc()?;
     Ok(hs.iter().any(|h| {
         d.entity(*h).is_some_and(|e| {
@@ -157,6 +157,10 @@ pub(super) fn copy_translated(s: &mut Session, hs: &[Handle], delta: Vec2, count
         Ok(Mat3::translate(offset))
     });
     copy_transformed(s, hs, matrices, None)
+}
+
+pub(crate) fn copy_matrices(s: &mut Session, hs: &[Handle], matrices: impl IntoIterator<Item = Mat3>) -> Result<Vec<Handle>> {
+    copy_transformed(s, hs, matrices.into_iter().map(Ok), None)
 }
 
 /// Stage the whole copy batch. Each alignment gets its own extension tree and exact geometry.
