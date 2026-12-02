@@ -44,6 +44,44 @@ fn prompt(s: &Session) -> String {
 }
 
 #[test]
+fn non_associative_arrays_roll_back_if_a_later_alignment_copy_is_invalid() {
+    for command in ["array", "-array", "arraypath"] {
+        let mut s = Session::new();
+        s.execute("line", &json!({"points":[[0,0],[30,0]]})).unwrap();
+        let path = s.doc().unwrap().model.iter().next().unwrap().handle.hex();
+        let source = s
+            .execute("alignmentcreate", &json!({"name":"Route","elements":[{"start":[999999970,0],"direction":0,"length":10,"type":"line"}]}))
+            .unwrap();
+        let alignment = source["handle"].as_str().unwrap();
+        let params = if command == "arraypath" {
+            json!({"handles":[alignment],"path":path,"spacing":15})
+        } else {
+            json!({"handles":[alignment],"rows":1,"cols":3,"colSpacing":15,"associative":false})
+        };
+        let drawing = s.doc().unwrap();
+        let before = (drawing.model.len(), drawing.foreign.objects.len(), drawing.foreign.entities.len(), drawing.handseed);
+        let undo = s.state().unwrap().undo.len();
+
+        let result = s.execute(command, &params);
+        assert!(result.is_err(), "{command} accepted the out-of-range copy: {result:?}");
+        let drawing = s.doc().unwrap();
+        assert_eq!((drawing.model.len(), drawing.foreign.objects.len(), drawing.foreign.entities.len(), drawing.handseed), before, "{command}");
+        assert_eq!(s.state().unwrap().undo.len(), undo, "{command}");
+
+        // The first 15-unit placement is valid by itself.
+        let result = s.execute("array", &json!({"handles":[alignment],"rows":1,"cols":2,"colSpacing":15,"associative":false})).unwrap();
+        assert_eq!(result["created"], 1, "{command}");
+        let copy = s.doc().unwrap().model.iter().last().unwrap().handle.hex();
+        let report = s.execute("alignmentreport", &json!({"alignment":copy})).unwrap();
+        assert_eq!(report["definition"]["elements"][0]["start"], json!([999999985., 0.]));
+        assert_eq!(s.state().unwrap().undo.len(), undo + 1, "{command}");
+        s.undo().unwrap();
+        let drawing = s.doc().unwrap();
+        assert_eq!((drawing.model.len(), drawing.foreign.objects.len(), drawing.foreign.entities.len(), drawing.handseed), before, "{command}");
+    }
+}
+
+#[test]
 fn array_asks_for_the_type_and_continues_as_that_array() {
     // ARRAY ▸ POlar.
     let mut s = Session::new();
