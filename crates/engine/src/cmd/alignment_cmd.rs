@@ -621,6 +621,7 @@ mod tests {
     }
     #[test]
     fn selected_polyline_arc_copy_and_move_are_explicit() {
+        cadcraft_io::dwg_worker::allow_in_process();
         use cadcraft_doc::{EntityKind, LwPolyline};
         use cadcraft_geom::{PolyVertex, Vec2};
         let mut s = Session::new();
