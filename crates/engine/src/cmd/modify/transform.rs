@@ -42,7 +42,7 @@ pub(super) fn mirror_kind(k: &mut EntityKind, m: &Mat3) {
 /// Reflect selected entities with the command policy that retains individual hatch fill directions.
 pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
     refuse_ole_frames(s, hs, m, copy)?;
-    edit_entities(s, hs, copy, |e| mirror_kind(&mut e.kind, m))
+    edit_entities(s.doc_mut()?, hs, copy, |e| mirror_kind(&mut e.kind, m))
 }
 
 /// Scale `hs` by `f` about `base` in 3D, as AutoCAD 2024's SCALE does: about the base point's XY,
