@@ -9,6 +9,7 @@ fn road(s: &mut Session) -> Value {
 }
 #[test]
 fn moving_an_alignment_invalidates_its_sheet_frames_across_save_and_undo() {
+    cadcraft_io::dwg_worker::allow_in_process();
     let mut s = Session::new();
     let alignment = road(&mut s);
     let group = s.execute("viewframecreate", &json!({"alignment":alignment,"paper_size":[300,100],"scale":1,"spacing":250})).unwrap();
