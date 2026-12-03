@@ -160,6 +160,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
             arrow: true,
             spline: false,
             style: "Standard".into(),
+            overrides: Default::default(),
         }))?
         .hex(),
     );
