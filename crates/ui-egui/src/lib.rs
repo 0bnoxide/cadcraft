@@ -145,6 +145,7 @@ pub struct UiState {
     pub save_version: String,
     /// Drawings opened from a path, newest first (File ▸ Open Recent and the Start page).
     pub recent_files: Vec<String>,
+    pub(crate) hatch_patterns: std::collections::BTreeMap<String, String>,
     /// The folder the last APPLOAD file came from: the next pick starts there.
     pub last_lisp_dir: Option<String>,
     /// The folder the Command Aliases dialog last imported a `.pgp` file from.
@@ -226,6 +227,7 @@ impl Default for UiState {
             save_format: SaveFormat::default(),
             save_version: SaveVersion::default().year().to_string(),
             recent_files: Vec::new(),
+            hatch_patterns: Default::default(),
             last_lisp_dir: None,
             last_pgp_dir: None,
         }
@@ -252,6 +254,9 @@ pub struct Services {
     pub no_file_system: bool,
     /// Pick a `.pgp` alias file, starting in the folder given (the last import's).
     pub pick_pgp: Option<Box<dyn Fn(Option<&str>) -> Option<String>>>,
+    /// Show a folder in the system's file manager, creating it first if needed. `None` where
+    /// there is no file manager to open (the web).
+    pub open_folder: Option<Box<dyn Fn(&str) -> Result<(), Box<dyn std::error::Error>>>>,
     /// The app binary's last step as the app leaves, run once at the end of its `on_exit`. On
     /// macOS every quit ends the process inside AppKit's terminate, after `on_exit`, so code
     /// after `eframe::run_native` never runs there (the Nightly session record is finished here).
@@ -356,6 +361,11 @@ pub struct CadApp {
     pub frame_cap: Option<gpu::FrameCap>,
     /// Language whose interface fonts are installed (`None` until the first frame).
     fonts_language: Option<&'static str>,
+    /// The scripts of the names shown the fonts were installed for, and the name-font loads they
+    /// include (`None` until the first frame): a Korean layer name, a Thai drawing name.
+    fonts_names: Option<(theme::Scripts, u64)>,
+    /// The names last scanned for their scripts (a fingerprint), and those scripts.
+    font_names: Option<(u64, theme::Scripts)>,
     /// Language last given to egui (and so to the AccessKit root; `None` until the first frame).
     shown_language: Option<&'static str>,
     /// The theme last installed into egui (`None` until the first frame).
@@ -408,7 +418,10 @@ pub struct CadApp {
 
 impl CadApp {
     /// Construct `CadApp` from a session and services with default UI state, options, canvas and command line; no control channel, capture geometry or pending shots are installed.
-    pub fn new(session: Session, services: Services) -> Self {
+    pub fn new(mut session: Session, services: Services) -> Self {
+        // The window draws frames, and `logic` ticks the session in each: an expression typed at
+        // a prompt runs a slice per frame, so Esc reaches it.
+        session.lisp_by_frames(true);
         CadApp {
             system_languages: Vec::new(),
             system_animations: None,
@@ -445,6 +458,8 @@ impl CadApp {
             #[cfg(not(target_arch = "wasm32"))]
             frame_cap: None,
             fonts_language: None,
+            fonts_names: None,
+            font_names: None,
             shown_language: None,
             shown_theme: None,
             shown_follows_system: false,
@@ -634,7 +649,17 @@ impl CadApp {
         // The bars as the interface shows them now (a `ui.set` may have just changed one), and any
         // MENUBAR or TOOLBAR request applied at once.
         self.sync_bars();
-        let r = self.session.execute(id, &params).map_err(|e| e.to_string());
+        let r = self.session.execute(id, &params).map_err(|error| match &error {
+            cadcraft_engine::EngineError::BadParams { cmd, msg } if cmd == "hatch.capture" => match msg.as_str() {
+                "Pick two opposite corners for the tile" => crate::tl!("Pick two opposite corners for the tile").to_owned(),
+                "A segment is too small for the tile capture precision." => {
+                    crate::tl!("A segment is too small for the tile capture precision.").to_owned()
+                }
+                "No complete line segments in the selected tile." => crate::tl!("No complete line segments in the selected tile.").to_owned(),
+                _ => error.to_string(),
+            },
+            _ => error.to_string(),
+        });
         self.sync_bars();
         if let Ok(v) = &r
             && let Some(m) = v.get("message").and_then(Value::as_str)
@@ -758,6 +783,9 @@ impl CadApp {
         if self.spacemouse.settings != spacemouse::Settings::default() {
             prefs["spacemouse"] = json!(self.spacemouse.settings);
         }
+        if !self.ui.hatch_patterns.is_empty() {
+            prefs["hatchPatterns"] = json!(self.ui.hatch_patterns);
+        }
         if !self.ui.recent_files.is_empty() {
             prefs["recentFiles"] = json!(self.ui.recent_files);
         }
@@ -776,6 +804,19 @@ impl CadApp {
     /// Restore preferences saved by [`Self::prefs_json`]; unknown or malformed values are ignored.
     pub fn load_prefs(&mut self, json: &str) {
         let Ok(v) = serde_json::from_str::<Value>(json) else { return };
+        if let Some(patterns) = v["hatchPatterns"].as_object() {
+            for (name, text) in patterns {
+                if let Some(text) = text.as_str()
+                    && self
+                        .session
+                        .execute("hatch.patterns", &json!({"text":text}))
+                        .ok()
+                        .is_some_and(|v| v["added"].as_array().is_some_and(|a| a.iter().any(|n| n.as_str() == Some(name))))
+                {
+                    self.ui.hatch_patterns.insert(name.clone(), text.to_owned());
+                }
+            }
+        }
         if let Some(calculator) = v.get("quickcalc") {
             self.quickcalc.load_prefs(calculator);
         }
@@ -1006,6 +1047,32 @@ impl CadApp {
         recent.truncate(RECENT_FILES);
     }
 
+    /// The scripts of the names the interface shows (drawing titles and their layers, layouts and
+    /// blocks) that need a font beyond the interface language's. The names are scanned again only
+    /// when a drawing changes (a new revision, or a new drawing), opens or closes.
+    fn name_scripts(&mut self) -> theme::Scripts {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for d in &self.session.docs {
+            (d.uid, d.revision, std::sync::Arc::as_ptr(&d.doc) as usize, &d.title).hash(&mut h);
+        }
+        let key = h.finish();
+        if let Some((k, s)) = self.font_names
+            && k == key
+        {
+            return s;
+        }
+        let mut s = theme::Scripts::NONE;
+        for d in &self.session.docs {
+            s |= theme::Scripts::of(&d.title);
+            for name in d.doc.layers.iter().map(|l| &l.name).chain(d.doc.layouts.iter().map(|l| &l.name)).chain(d.doc.blocks.keys()) {
+                s |= theme::Scripts::of(name);
+            }
+        }
+        self.font_names = Some((key, s));
+        s
+    }
+
     /// Consume asynchronous work on every logic callback, including hidden `run_logic` ticks.
     ///
     /// Consume-based queues and screenshot settlement run on **every** call, whichever pass
@@ -1157,10 +1224,14 @@ impl CadApp {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
         let language = self.language();
-        if self.fonts_language != Some(language) {
-            drawing_fonts::install(ctx);
-            theme::install_fonts(ctx, language);
+        let names = (self.name_scripts(), theme::fonts_generation());
+        if self.fonts_language != Some(language) || self.fonts_names != Some(names) {
+            if self.fonts_language != Some(language) {
+                drawing_fonts::install(ctx);
+            }
+            theme::install_fonts_for(ctx, language, names.0);
             self.fonts_language = Some(language);
+            self.fonts_names = Some(names);
         }
         // The AccessKit root carries the language the interface is actually shown in; egui copies
         // it onto the root node at the end of the pass.
@@ -1335,12 +1406,78 @@ mod tests {
 
     /// One real UI frame, with the OS reporting `system` as its appearance.
     fn frame(app: &mut CadApp, ctx: &egui::Context, system: Option<egui::Theme>) {
-        let raw = egui::RawInput { system_theme: system, ..Default::default() };
+        let mut raw = egui::RawInput { system_theme: system, ..Default::default() };
+        app.raw_input_hook(ctx, &mut raw);
+        app.before_input(ctx);
         let mut out = ctx.run_ui(raw, |ui| {
             app.logic(ui.ctx());
             app.ui(ui);
         });
         out.textures_delta.clear();
+    }
+
+    /// Frames until the interface fonts have every glyph of `text` (faces for names load off the
+    /// UI thread), at most about five seconds.
+    fn fonts_show(a: &mut CadApp, ctx: &egui::Context, text: &str) -> bool {
+        for _ in 0..500 {
+            frame(a, ctx, None);
+            if ctx.fonts_mut(|f| f.has_glyphs(&theme::body(), text)) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    }
+
+    /// A Latin-named drawing in an English interface with a Korean layer name: the scan finds
+    /// Hangul and a font that shows it is installed (when one is installed on this machine);
+    /// renaming it away drops the need. Names are scanned again only when the drawings change.
+    #[test]
+    fn a_layer_name_brings_the_font_its_script_needs() {
+        let mut a = app();
+        a.session.new_drawing(false);
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        frame(&mut a, &ctx, None);
+        assert_eq!(a.fonts_names.map(|f| f.0), Some(theme::Scripts::NONE), "English interface, Latin names");
+        let rename = |a: &mut CadApp, name: &str| {
+            if let Some(d) = a.session.docs.first_mut() {
+                let mut doc = (*d.doc).clone();
+                if let Some(l) = doc.layers.first_mut() {
+                    l.name = name.into();
+                }
+                d.doc = std::sync::Arc::new(doc);
+            }
+        };
+        rename(&mut a, "도면 레이어");
+        frame(&mut a, &ctx, None);
+        assert_eq!(a.fonts_names.map(|f| f.0), Some(theme::Scripts::HANGUL), "the Layers palette needs Hangul");
+        if cadcraft_fonts::ttf::fallback_for('한').is_some() {
+            assert!(fonts_show(&mut a, &ctx, "도면"), "the layer name shows its characters, not boxes");
+        }
+        let scanned = a.font_names;
+        frame(&mut a, &ctx, None);
+        assert_eq!(a.font_names, scanned, "no change, no new scan");
+        // Installing again for a name's script (and when its face arrives) reuses the language's
+        // fonts read before: the UI and CJK font files aren't read on the UI thread again.
+        let reads = theme::LANGUAGE_FONT_READS.with(std::cell::Cell::get);
+        rename(&mut a, "แผนผัง");
+        frame(&mut a, &ctx, None);
+        frame(&mut a, &ctx, None);
+        assert_eq!(theme::LANGUAGE_FONT_READS.with(std::cell::Cell::get), reads, "the language's fonts are reused");
+        rename(&mut a, "도면 레이어");
+        frame(&mut a, &ctx, None);
+        rename(&mut a, "Walls");
+        frame(&mut a, &ctx, None);
+        assert_eq!(a.fonts_names.map(|f| f.0), Some(theme::Scripts::NONE));
+        // An edit in place through `doc_mut` keeps the drawing's pointer; the scan still sees it.
+        let before = a.session.state().map(|st| std::sync::Arc::as_ptr(&st.doc)).unwrap();
+        if let Some(l) = a.session.doc_mut().unwrap().layers.first_mut() {
+            l.name = "도면 레이어".into();
+        }
+        assert_eq!(a.session.state().map(|st| std::sync::Arc::as_ptr(&st.doc)).unwrap(), before, "edited in place");
+        frame(&mut a, &ctx, None);
+        assert_eq!(a.fonts_names.map(|f| f.0), Some(theme::Scripts::HANGUL), "the in-place rename is scanned");
     }
 
     /// One real UI frame whose first pass asks egui for a second layout pass, as a popup or a
