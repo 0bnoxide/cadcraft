@@ -171,6 +171,7 @@ fn edit_geometry(e: &mut Entity, matrix: &Mat3, height_scale: Option<(f64, f64)>
         mirror_kind(&mut e.kind, matrix);
     } else {
         e.kind.transform(matrix);
+        e.common.transform_moves(matrix);
     }
     if let Some((base_z, factor)) = height_scale {
         e.kind.scale_heights(base_z, factor);

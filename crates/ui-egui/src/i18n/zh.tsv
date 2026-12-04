@@ -1566,6 +1566,8 @@ menu	View	视图
 	Export Alignments to LandXML	将路线导出为 LandXML
 	Callout Override	标注位置覆盖
 	The drawing changed. Close the window and open it again.	图纸已切换。请关闭窗口后重新打开。
+	Use system title bar	使用系统标题栏
+	Show a basic title bar for the window buttons above CADCraft's own. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme.	在 CADCraft 自己的标题栏上方显示带窗口按钮的基本标题栏。GNOME 不为应用绘制标题栏，因此此标题栏不跟随其主题。
 
 	Create Road View Frames	创建道路视图框
 	Group Site View Frames	编组场地视图框
