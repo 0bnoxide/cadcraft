@@ -40,6 +40,7 @@ pub(crate) fn text(contents: String, at: Pt, height: f64) -> MText {
         line_spacing: 1.0,
         line_spacing_exact: false,
         columns: None,
+        background: None,
     }
 }
 
@@ -159,6 +160,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
             arrow: true,
             spline: false,
             style: "Standard".into(),
+            overrides: Default::default(),
         }))?
         .hex(),
     );

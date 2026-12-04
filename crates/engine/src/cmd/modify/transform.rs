@@ -10,7 +10,7 @@ use super::{Entity, Handle, Mat3, Result, Session, Value, Vec2, bad, bool_or, er
 
 pub(crate) fn transform_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
     refuse_ole_frames(s, hs, m, copy)?;
-    edit_transformed(s, hs, m, copy, None)
+    edit_transformed(s, hs, m, copy, None, false)
 }
 
 pub(super) fn rotate_entities(s: &mut Session, hs: &[Handle], base: Vec2, angle: f64, copy: bool) -> Result<Vec<Handle>> {
@@ -22,12 +22,35 @@ pub(super) fn rotate_entities(s: &mut Session, hs: &[Handle], base: Vec2, angle:
     transform_entities(s, hs, &Mat3::rotate_about(base, angle), copy)
 }
 
+/// MIRROR's default hatch policy retains the fill direction while reflecting its boundary.
+/// Keep this in the command layer: a reflection of an entire inserted block still transforms
+/// all of its contents, rather than applying the policy for individually selected hatches.
+pub(super) fn mirror_kind(k: &mut EntityKind, m: &Mat3) {
+    let angles = match k {
+        EntityKind::Hatch(h) => Some((h.angle, h.gradient.as_ref().map(|g| g.angle))),
+        _ => None,
+    };
+    k.transform(m);
+    if let (EntityKind::Hatch(h), Some((angle, gradient_angle))) = (k, angles) {
+        h.angle = angle;
+        if let (Some(g), Some(angle)) = (&mut h.gradient, gradient_angle) {
+            g.angle = angle;
+        }
+    }
+}
+
+/// Reflect selected entities with the command policy that retains individual hatch fill directions.
+pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
+    refuse_ole_frames(s, hs, m, copy)?;
+    edit_transformed(s, hs, m, copy, None, true)
+}
+
 /// Scale `hs` by `f` about `base` in 3D, as AutoCAD 2024's SCALE does: about the base point's XY,
 /// and every height of the objects about its Z, their thickness too.
 pub(crate) fn scale_entities(s: &mut Session, hs: &[Handle], base: Vec3, f: f64, copy: bool) -> Result<Vec<Handle>> {
     let m = Mat3::scale_about(base.xy(), f);
     refuse_ole_frames(s, hs, &m, copy)?;
-    edit_transformed(s, hs, &m, copy, Some((base.z, f)))
+    edit_transformed(s, hs, &m, copy, Some((base.z, f)), false)
 }
 
 /// An OLE2FRAME only translates or scales uniformly (its corners stay axis aligned): refuse any other `m` before anything
@@ -68,6 +91,7 @@ pub(crate) fn at_elevation(s: &Session, p: Vec2) -> Vec3 {
 /// on a locked layer is left alone unless it is copied. The handles edited or made.
 fn edit_entities(d: &mut Drawing, hs: &[Handle], copy: bool, edit: impl Fn(&mut Entity)) -> Result<Vec<Handle>> {
     let mut out = Vec::new();
+    let mut copies = Vec::new();
     for h in hs {
         let Some(sp) = d.space_of(*h) else { continue };
         if copy {
@@ -78,6 +102,7 @@ fn edit_entities(d: &mut Drawing, hs: &[Handle], copy: bool, edit: impl Fn(&mut 
             if let Some(st) = d.space_mut(&sp) {
                 st.push(ne);
                 out.push(nh);
+                copies.push((*h, nh));
             }
         } else {
             let locked = d.entity(*h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked);
@@ -88,10 +113,21 @@ fn edit_entities(d: &mut Drawing, hs: &[Handle], copy: bool, edit: impl Fn(&mut 
             out.push(*h);
         }
     }
+    if copy && !copies.is_empty() {
+        crate::cmd::groups::replicate_groups_for_copies(d, &copies);
+    }
     Ok(out)
 }
 
-fn edit_transformed(s: &mut Session, hs: &[Handle], matrix: &Mat3, copy: bool, height_scale: Option<(f64, f64)>) -> Result<Vec<Handle>> {
+/// `mirror` applies MIRROR's hatch policy ([`mirror_kind`]) to the objects that are not alignments.
+fn edit_transformed(
+    s: &mut Session,
+    hs: &[Handle],
+    matrix: &Mat3,
+    copy: bool,
+    height_scale: Option<(f64, f64)>,
+    mirror: bool,
+) -> Result<Vec<Handle>> {
     let source = s.doc()?;
     let mut index = None;
     let mut alignments = BTreeMap::new();
@@ -102,20 +138,20 @@ fn edit_transformed(s: &mut Session, hs: &[Handle], matrix: &Mat3, copy: bool, h
         }
         if alignment_store::is_carrier(source, h, &mut index)? {
             if copy {
-                return copy_transformed(s, hs, std::iter::once(Ok(*matrix)), height_scale);
+                return copy_transformed(s, hs, std::iter::once(Ok(*matrix)), height_scale, mirror);
             }
             let (data, changed) = alignment_store::transformed(source, h, matrix, height_scale, false)?;
             alignments.insert(h, changed.then_some(data));
         }
     }
     if alignments.is_empty() {
-        return edit_entities(s.doc_mut()?, hs, copy, |e| edit_geometry(e, matrix, height_scale));
+        return edit_entities(s.doc_mut()?, hs, copy, |e| edit_geometry(e, matrix, height_scale, mirror));
     }
 
     let mut staged = source.clone();
     let out = edit_entities(&mut staged, hs, false, |e| {
         if !alignments.contains_key(&e.handle) {
-            edit_geometry(e, matrix, height_scale);
+            edit_geometry(e, matrix, height_scale, mirror);
         }
     })?;
     let index = index.get_or_insert_with(|| alignment_store::RecordIndex::new(&staged));
@@ -130,8 +166,13 @@ fn edit_transformed(s: &mut Session, hs: &[Handle], matrix: &Mat3, copy: bool, h
     Ok(out)
 }
 
-fn edit_geometry(e: &mut Entity, matrix: &Mat3, height_scale: Option<(f64, f64)>) {
-    e.kind.transform(matrix);
+fn edit_geometry(e: &mut Entity, matrix: &Mat3, height_scale: Option<(f64, f64)>, mirror: bool) {
+    if mirror {
+        mirror_kind(&mut e.kind, matrix);
+    } else {
+        e.kind.transform(matrix);
+        e.common.transform_moves(matrix);
+    }
     if let Some((base_z, factor)) = height_scale {
         e.kind.scale_heights(base_z, factor);
         e.common.thickness *= factor;
@@ -156,7 +197,7 @@ pub(super) fn copy_translated(s: &mut Session, hs: &[Handle], delta: Vec2, count
         }
         Ok(Mat3::translate(offset))
     });
-    copy_transformed(s, hs, matrices, None)
+    copy_transformed(s, hs, matrices, None, false)
 }
 
 pub(crate) fn copy_matrices(s: &mut Session, hs: &[Handle], matrices: Vec<Mat3>) -> Result<Vec<Handle>> {
@@ -164,7 +205,7 @@ pub(crate) fn copy_matrices(s: &mut Session, hs: &[Handle], matrices: Vec<Mat3>)
     if matrices.iter().any(|m| !cadcraft_doc::ole_frame_accepts(m)) && holds_ole_frame(s, hs, true)? {
         return Err(ole_refusal());
     }
-    copy_transformed(s, hs, matrices.into_iter().map(Ok), None)
+    copy_transformed(s, hs, matrices.into_iter().map(Ok), None, false)
 }
 
 /// Stage the whole copy batch. Each alignment gets its own extension tree and exact geometry.
@@ -173,6 +214,7 @@ fn copy_transformed(
     hs: &[Handle],
     matrices: impl IntoIterator<Item = Result<Mat3>>,
     height_scale: Option<(f64, f64)>,
+    mirror: bool,
 ) -> Result<Vec<Handle>> {
     let source = s.doc()?;
     let mut staged = source.clone();
@@ -183,6 +225,7 @@ fn copy_transformed(
     for matrix in matrices {
         let matrix = matrix?;
         refuse_ole_frames(s, hs, &matrix, true)?;
+        let mut copies = Vec::new();
         for h in hs {
             let Some(entity) = source.entity(*h).map(|e| (**e).clone()) else { continue };
             let Some(space) = source.space_of(*h) else { continue };
@@ -206,7 +249,7 @@ fn copy_transformed(
             if let Some(data) = &data {
                 replace_carrier(&mut copied, alignment_store::carrier(data)?, height_scale);
             } else {
-                edit_geometry(&mut copied, &matrix, height_scale);
+                edit_geometry(&mut copied, &matrix, height_scale, mirror);
             }
             let dst = staged.space_mut(&space).ok_or_else(|| bad("copy", "target space missing"))?;
             dst.push(copied);
@@ -219,7 +262,10 @@ fn copy_transformed(
                 alignment_store::load(&staged, new_handle)?;
             }
             out.push(new_handle);
+            copies.push((*h, new_handle));
         }
+        // As for any other copy (upstream #2152): a whole group copied makes a new unnamed group.
+        crate::cmd::groups::replicate_groups_for_copies(&mut staged, &copies);
     }
     if !out.is_empty() {
         *s.doc_mut()? = staged;
@@ -292,6 +338,7 @@ pub(super) fn run_scale(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
 }
 
+/// Validate MIRROR parameters and apply the reflection, optionally replacing the source entities.
 pub(super) fn run_mirror(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
     let a = point_req("mirror", p, "p1")?;
@@ -300,6 +347,6 @@ pub(super) fn run_mirror(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("mirror", "mirror line points coincide"));
     }
     let erase_src = bool_or(p, "erase", false);
-    let r = transform_entities(s, &hs, &Mat3::mirror(a, b), !erase_src)?;
+    let r = mirror_entities(s, &hs, &Mat3::mirror(a, b), !erase_src)?;
     Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
 }

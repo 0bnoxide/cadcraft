@@ -90,6 +90,8 @@ fn run_import(s: &mut Session, p: &Value) -> Result<Value> {
             style: "Standard".into(),
             halign: HAlign::default(),
             valign: VAlign::default(),
+            backwards: false,
+            upside_down: false,
         };
         handles.push(drawing.add(&space, common(), EntityKind::Text(label))?);
     }

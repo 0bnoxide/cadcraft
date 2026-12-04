@@ -459,7 +459,9 @@ mod native {
         layout.page.plot_style_table = p.plot.style_sheet.clone();
         layout.page.scale = p.plot.scale;
         layout.page.scale_to_fit = false;
-        layout.page.paper_mm = p.plot.units == "Millimeters";
+        // The layout's paper unit is the one the sheet geometry was scaled to (`paper_unit` above);
+        // upstream (#3249) reads an explicit inch choice as inch paper space.
+        layout.page.paper_mm = Some(paper_unit == 1.0);
         layout.page.landscape = p.orientation == "Landscape";
         layout.page.width_mm = width.min(height);
         layout.page.height_mm = width.max(height);
@@ -605,6 +607,8 @@ mod native {
                     style: "Standard".into(),
                     halign: Default::default(),
                     valign: Default::default(),
+                    backwards: false,
+                    upside_down: false,
                 }),
             )
             .map_err(|e| e.to_string())?;
@@ -1162,7 +1166,12 @@ pub(super) mod files {
         // These are allocation/lookup bookkeeping, not saved drawing content.
         d.header.vars.remove("HANDSEED");
         d.handseed = 0;
-        std::sync::Arc::make_mut(&mut d.foreign).targets.clear();
+        let foreign = std::sync::Arc::make_mut(&mut d.foreign);
+        foreign.targets.clear();
+        // File handles of objects CADCraft writes itself; saving renumbers them (upstream #495).
+        foreign.handles.clear();
+        // The LAYER table order of the file it was read from (upstream #3094); saving rewrites it.
+        d.proxy_layers.clear();
         d
     }
     pub fn same_drawing(a: &Drawing, b: &Drawing) -> bool {
@@ -1600,6 +1609,8 @@ mod tests {
                     style: "Standard".into(),
                     halign: Default::default(),
                     valign: Default::default(),
+                    backwards: false,
+                    upside_down: false,
                     align_pt: None,
                 },
                 invisible: false,

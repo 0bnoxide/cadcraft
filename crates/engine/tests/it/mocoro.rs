@@ -266,3 +266,16 @@ fn json_form_copies_stay_within_maxarray() {
     assert!(e.to_string().contains("MAXARRAY"), "{e}");
     assert_eq!(lines(&s).len(), 30, "nothing was copied");
 }
+
+#[test]
+fn mirror_refuses_an_alignment_instead_of_leaving_its_stored_definition_behind() {
+    let mut s = Session::new();
+    let source = s.execute("alignmentcreate", &json!({"name":"Route","elements":[{"start":[0,0],"direction":0,"length":10,"type":"line"}]})).unwrap();
+    let h = source["handle"].as_str().unwrap();
+    let before = s.execute("alignmentreport", &json!({"alignment":h})).unwrap();
+    let model = s.doc().unwrap().model.len();
+    assert!(s.execute("mirror", &json!({"handles":[h],"p1":[20,0],"p2":[20,1],"erase":true})).is_err());
+    assert!(s.execute("mirror", &json!({"handles":[h],"p1":[20,0],"p2":[20,1]})).is_err());
+    assert_eq!(s.doc().unwrap().model.len(), model);
+    assert_eq!(s.execute("alignmentreport", &json!({"alignment":h})).unwrap(), before);
+}
