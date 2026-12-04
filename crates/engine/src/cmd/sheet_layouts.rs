@@ -365,6 +365,14 @@ pub(super) mod native {
                     if v.twist == 0. {
                         v.twist = 0.;
                     }
+                    // A DWG reread carries the bridge's four default lighting groups even when
+                    // the viewport had no lighting settings; they mean the same as none.
+                    let lit = |code: i32, default: f64| v.extra.iter().any(|t| t.code == code && t.value.trim().parse::<f64>().ok() == Some(default));
+                    if [(292, 1.), (282, 1.), (141, 0.), (142, 0.)].iter().all(|&(c, d)| lit(c, d))
+                        && !v.extra.iter().any(|t| matches!(t.code, 63 | 421 | 431))
+                    {
+                        v.extra.retain(|t| !matches!(t.code, 292 | 282 | 141 | 142));
+                    }
                 }
                 EntityKind::Insert(i) if i.rotation == 0. => i.rotation = 0.,
                 _ => {}
