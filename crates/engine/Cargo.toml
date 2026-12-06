@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 cadcraft-geom = { workspace = true }
+chrono = { workspace = true }
 cadcraft-color = { workspace = true }
 cadcraft-doc = { workspace = true }
 craft-mime = { workspace = true }
@@ -33,7 +34,6 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 log = { workspace = true }
-chrono = { workspace = true }
 # R-tree spatial index for picking, window selection and object snaps (MIT OR Apache-2.0).
 rstar = { version = "0.14", default-features = false }
 
@@ -47,6 +47,8 @@ libc = "0.2"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Existing lockfile dependency; deliverable ZIPs use stored entries (MIT).
 zip = { version = "9", default-features = false }
+# The computer's time zone for vl-file-systime; the web build has no file times, so no clock there.
+chrono = { workspace = true, features = ["clock"] }
 
 [target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios", target_os = "redox"))'.dependencies]
 # Existing lockfile version; safe exclusive rename, MIT OR Apache-2.0.
